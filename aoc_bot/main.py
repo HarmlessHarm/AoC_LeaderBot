@@ -111,11 +111,17 @@ async def main_async(config: BotConfig) -> None:
         logger.info("Shutting down...")
         await polling_manager.stop()
 
-        if application.updater.running:
-            await application.updater.stop()
-
-        await application.stop()
-        await db_manager.close()
+        # Startup can fail before the application is running (e.g. Telegram
+        # unreachable). Only stop what actually started, and always close the
+        # DB: aiosqlite's worker thread is non-daemon and would otherwise keep
+        # the process alive, so Docker's restart policy would never kick in.
+        try:
+            if application.updater and application.updater.running:
+                await application.updater.stop()
+            if application.running:
+                await application.stop()
+        finally:
+            await db_manager.close()
 
         logger.info("Shutdown complete")
 
