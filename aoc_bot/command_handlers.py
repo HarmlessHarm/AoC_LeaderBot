@@ -235,8 +235,10 @@ async def set_leaderboard_command(
         await update.message.reply_text("❌ Database error. Try again later.")
         return
 
-    # Start monitoring
+    # Start monitoring (stop whatever this chat was polling before, so a
+    # replaced leaderboard doesn't keep running as an unreachable task)
     try:
+        await polling_mgr.remove_chat(chat_id)
         await polling_mgr.add_leaderboard(chat_id, leaderboard_id, year)
     except Exception as e:
         logger.error(f"Failed to start monitoring: {e}")
@@ -303,9 +305,7 @@ async def remove_leaderboard_command(
 
     # Stop monitoring
     try:
-        await polling_mgr.remove_leaderboard(
-            chat_id, config.leaderboard_id, config.year
-        )
+        await polling_mgr.remove_chat(chat_id)
     except Exception as e:
         logger.error(f"Failed to stop monitoring: {e}")
         await update.message.reply_text("❌ Failed to stop monitoring. Try again later.")

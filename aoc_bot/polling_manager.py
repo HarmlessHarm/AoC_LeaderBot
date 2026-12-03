@@ -159,6 +159,19 @@ class PollingManager:
 
         self.logger.info(f"Stopped monitoring {task_key}")
 
+    async def remove_chat(self, chat_id: str) -> None:
+        """Stop every polling task for a chat.
+
+        A chat has one config in the DB, but tasks are keyed by
+        (chat, leaderboard, year). Replacing or removing the config must stop
+        all of them, or the old leaderboard keeps polling with no way to reach it.
+
+        Args:
+            chat_id: Telegram chat ID.
+        """
+        for task_key in [k for k in self.active_tasks if k[0] == chat_id]:
+            await self.remove_leaderboard(*task_key)
+
     def get_task_status(self, task_key: TaskKey) -> Optional[TaskStatus]:
         """Get status for a specific task.
 
