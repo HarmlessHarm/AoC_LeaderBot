@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -30,10 +31,41 @@ def admin_only(func):
     @functools.wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await is_user_admin(update, context):
-            await update.message.reply_text(
+            await update.effective_chat.send_message(
                 "❌ This command is only available to chat administrators."
             )
             return
+
+        return await func(update, context)
+
+    return wrapper
+
+
+def delete_secret_command(func):
+    """Delete the command message before handling it, because it holds a secret.
+
+    /set_leaderboard carries the AoC session cookie, which would otherwise sit
+    in the chat history for every member to read. Runs before the admin check,
+    so a non-admin's cookie gets deleted too. In groups this needs the bot to be
+    an admin with the "Delete messages" right; if it isn't, the chat is warned.
+
+    Handlers wrapped with this must not quote the original message in replies
+    (use update.effective_chat.send_message), since it no longer exists.
+    """
+
+    @functools.wraps(func)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        message = update.effective_message
+        if message and context.args and len(context.args) >= 2:
+            try:
+                await message.delete()
+            except TelegramError as e:
+                logger.warning(f"Could not delete command message: {e}")
+                await update.effective_chat.send_message(
+                    "⚠️ I couldn't delete that message, and it contains your "
+                    "session cookie. Please delete it yourself, and make me an "
+                    "admin with \"Delete messages\" so I can do it next time."
+                )
 
         return await func(update, context)
 
@@ -111,6 +143,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
    Note: Each chat can only have one leaderboard. Setting a new one replaces the old one.
 
+   Your message is deleted right away so the cookie doesn't stay in the chat.
+   In groups, make me an admin with "Delete messages" for this to work.
+
 2️⃣ View current rankings (everyone):
    /rankings - Show rankings for your chat's leaderboard
 
@@ -144,6 +179,7 @@ Quick Setup:
     await update.message.reply_text(help_text)
 
 
+@delete_secret_command
 @admin_only
 async def set_leaderboard_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -159,12 +195,12 @@ async def set_leaderboard_command(
     polling_mgr: PollingManager = context.bot_data.get("polling_manager")
 
     if not db or not polling_mgr:
-        await update.message.reply_text("❌ Bot not fully initialized. Try again later.")
+        await update.effective_chat.send_message("❌ Bot not fully initialized. Try again later.")
         return
 
     # Parse arguments
     if not context.args or len(context.args) < 2:
-        await update.message.reply_text(
+        await update.effective_chat.send_message(
             "Usage: /set_leaderboard <leaderboard_id> <session_cookie> [year]\n\n"
             "Example: /set_leaderboard 123456 abc123def456 2024"
         )
@@ -177,7 +213,7 @@ async def set_leaderboard_command(
 
     # Validate inputs
     if not leaderboard_id.isdigit():
-        await update.message.reply_text("❌ Leaderboard ID must be numeric.")
+        await update.effective_chat.send_message("❌ Leaderboard ID must be numeric.")
         return
 
     # Automatically add session= prefix if not present
@@ -185,7 +221,7 @@ async def set_leaderboard_command(
         session_cookie = f"session={session_cookie}"
 
     if year < 2015 or year > datetime.now().year:
-        await update.message.reply_text(
+        await update.effective_chat.send_message(
             f"❌ Year must be between 2015 and {datetime.now().year}"
         )
         return
@@ -194,16 +230,16 @@ async def set_leaderboard_command(
     try:
         existing = await db.get_config_for_chat(chat_id)
         if existing:
-            await update.message.reply_text(
+            await update.effective_chat.send_message(
                 f"ℹ️ Replacing previous leaderboard configuration..."
             )
     except Exception as e:
         logger.error(f"Failed to check config existence: {e}")
-        await update.message.reply_text("❌ Database error. Try again later.")
+        await update.effective_chat.send_message("❌ Database error. Try again later.")
         return
 
     # Test AoC API connection
-    await update.message.reply_text("⏳ Testing connection to Advent of Code...")
+    await update.effective_chat.send_message("⏳ Testing connection to Advent of Code...")
 
     try:
         test_client = AoCAPIClient(session_cookie, year, leaderboard_id)
@@ -211,7 +247,7 @@ async def set_leaderboard_command(
         await asyncio.to_thread(test_client.fetch_leaderboard)
     except AoCAPIError as e:
         logger.warning(f"Failed to connect to AoC: {e}")
-        await update.message.reply_text(
+        await update.effective_chat.send_message(
             f"❌ Failed to connect to AoC:\n{e}\n\n"
             "Please check:\n"
             "1. Your session cookie is correct\n"
@@ -221,33 +257,35 @@ async def set_leaderboard_command(
         return
     except Exception as e:
         logger.error(f"Unexpected error testing AoC connection: {e}")
-        await update.message.reply_text("❌ Connection test failed. Try again later.")
+        await update.effective_chat.send_message("❌ Connection test failed. Try again later.")
         return
 
     # Add to database
     try:
         await db.add_config(chat_id, leaderboard_id, session_cookie, year)
     except ValueError as e:
-        await update.message.reply_text(f"❌ {e}")
+        await update.effective_chat.send_message(f"❌ {e}")
         return
     except Exception as e:
         logger.error(f"Failed to add config: {e}")
-        await update.message.reply_text("❌ Database error. Try again later.")
+        await update.effective_chat.send_message("❌ Database error. Try again later.")
         return
 
-    # Start monitoring
+    # Start monitoring (stop whatever this chat was polling before, so a
+    # replaced leaderboard doesn't keep running as an unreachable task)
     try:
+        await polling_mgr.remove_chat(chat_id)
         await polling_mgr.add_leaderboard(chat_id, leaderboard_id, year)
     except Exception as e:
         logger.error(f"Failed to start monitoring: {e}")
         # Remove from database if monitoring start failed
         await db.remove_config(chat_id, leaderboard_id, year)
-        await update.message.reply_text(
+        await update.effective_chat.send_message(
             "❌ Failed to start monitoring. Please try again."
         )
         return
 
-    await update.message.reply_text(
+    await update.effective_chat.send_message(
         f"✅ Leaderboard {leaderboard_id} ({year}) configured!\n\n"
         "🎉 Monitoring started. You'll receive updates when the leaderboard changes.\n\n"
         "Use /status to see monitoring details."
@@ -261,7 +299,7 @@ async def set_leaderboard_command(
         )
         ranking_messages = MessageFormatter.format_leaderboard(leaderboard_data, year)
         for message in ranking_messages:
-            await update.message.reply_text(message)
+            await update.effective_chat.send_message(message)
     except Exception as e:
         logger.warning(f"Failed to fetch initial rankings: {e}")
         # Don't fail the entire command if we can't fetch rankings
@@ -303,9 +341,7 @@ async def remove_leaderboard_command(
 
     # Stop monitoring
     try:
-        await polling_mgr.remove_leaderboard(
-            chat_id, config.leaderboard_id, config.year
-        )
+        await polling_mgr.remove_chat(chat_id)
     except Exception as e:
         logger.error(f"Failed to stop monitoring: {e}")
         await update.message.reply_text("❌ Failed to stop monitoring. Try again later.")
@@ -351,7 +387,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not configs:
         await update.message.reply_text(
             "No leaderboards configured.\n"
-            "Use /add_leaderboard to add one!"
+            "Use /set_leaderboard to add one!"
         )
         return
 
@@ -414,7 +450,7 @@ async def rankings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if not config:
             await update.message.reply_text(
                 "❌ No leaderboard configured for this chat.\n"
-                "Use /add_leaderboard to add one."
+                "Use /set_leaderboard to add one."
             )
             return
     except Exception as e:
@@ -424,7 +460,8 @@ async def rankings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Fetch and display rankings
     try:
-        await update.message.reply_text("⏳ Fetching leaderboard rankings...")
+        # Show "typing..." while fetching instead of posting a separate message
+        await update.effective_chat.send_action(ChatAction.TYPING)
         leaderboard_client = AoCAPIClient(
             config.session_cookie, config.year, config.leaderboard_id
         )
