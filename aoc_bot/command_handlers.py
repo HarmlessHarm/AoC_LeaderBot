@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -386,7 +387,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not configs:
         await update.message.reply_text(
             "No leaderboards configured.\n"
-            "Use /add_leaderboard to add one!"
+            "Use /set_leaderboard to add one!"
         )
         return
 
@@ -449,7 +450,7 @@ async def rankings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if not config:
             await update.message.reply_text(
                 "❌ No leaderboard configured for this chat.\n"
-                "Use /add_leaderboard to add one."
+                "Use /set_leaderboard to add one."
             )
             return
     except Exception as e:
@@ -459,7 +460,8 @@ async def rankings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Fetch and display rankings
     try:
-        await update.message.reply_text("⏳ Fetching leaderboard rankings...")
+        # Show "typing..." while fetching instead of posting a separate message
+        await update.effective_chat.send_action(ChatAction.TYPING)
         leaderboard_client = AoCAPIClient(
             config.session_cookie, config.year, config.leaderboard_id
         )
