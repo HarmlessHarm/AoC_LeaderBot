@@ -255,7 +255,7 @@ class PollingManager:
                         await self.notifier.send_message(
                             config.chat_id,
                             f"❌ Session cookie invalid for leaderboard {config.leaderboard_id}.\n"
-                            f"Please update it with /add_leaderboard.",
+                            f"Please update it with /set_leaderboard.",
                         )
                         # Disable config
                         await self.db.disable_config(
